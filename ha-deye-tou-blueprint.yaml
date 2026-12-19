@@ -113,6 +113,7 @@ triggers:
     seconds: 0
   - trigger: state
     entity_id: !input energy_period_sensor
+    to: null
 
 conditions:
   - condition: state

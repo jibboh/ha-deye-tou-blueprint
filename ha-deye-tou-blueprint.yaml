@@ -379,12 +379,15 @@ actions:
         {% set s_min = soc_min_val | int %}
         {% set s_act = soc_actual_val | float(s_min) %}
         {% set r = riesgo_val | float(0.25) %}
+        {% set en_valle = (states(energy_period_sensor) == 'Valle') %}
+        {% set soc_obj_valle = [[soc_objetivo_todo_valle | int(50), s_min] | max, 100] | min %}
         {% set n_p2 = (((d_p2.get('neto_promedio_wh', 0) | float) + r * ((d_p2.get('neto_max_wh', 0) | float) - (d_p2.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p2.get('es_activa_o_futura', false) else 0.0 %}
         {% set n_p3 = (((d_p3.get('neto_promedio_wh', 0) | float) + r * ((d_p3.get('neto_max_wh', 0) | float) - (d_p3.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p3.get('es_activa_o_futura', false) else 0.0 %}
         {% set n_p4 = (((d_p4.get('neto_promedio_wh', 0) | float) + r * ((d_p4.get('neto_max_wh', 0) | float) - (d_p4.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p4.get('es_activa_o_futura', false) else 0.0 %}
         {% set n_p5 = (((d_p5.get('neto_promedio_wh', 0) | float) + r * ((d_p5.get('neto_max_wh', 0) | float) - (d_p5.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p5.get('es_activa_o_futura', false) else 0.0 %}
         {% if es_todo_valle %}
-          {% set p1_soc, p1_chg = [s_min, soc_objetivo_todo_valle] | min, 'Disabled' %}
+          {% set p1_soc = soc_obj_valle %}
+          {% set p1_chg = 'Grid' if (en_valle and (s_act < soc_obj_valle)) else 'Disabled' %}
           {% set p2_soc, p2_chg = s_min, 'Disabled' %}
           {% set p3_soc, p3_chg = s_min, 'Disabled' %}
           {% set p4_soc, p4_chg = s_min, 'Disabled' %}
@@ -397,8 +400,9 @@ actions:
           {% set req_puntas = s_min + ([0.0, n_p3] | max) + rem_p5 %}
           {% set soc_10h = [[([soc_18h, req_puntas] | max) | round(0) | int, s_min] | max, 100] | min %}
           {% set soc_08h = [[(soc_10h + ([0.0, n_p2] | min)) | round(0) | int, s_min] | max, 100] | min %}
-          {% set p1_chg = 'Grid' if ((s_act < soc_08h) and (soc_08h > s_min)) else 'Disabled' %}
+          {% set rescate_laborable = en_valle and (s_act < s_min) %}
           {% set p1_soc = soc_08h %}
+          {% set p1_chg = 'Grid' if (rescate_laborable or ((s_act < soc_08h) and (soc_08h > s_min))) else 'Disabled' %}
           {% set p2_chg, p2_soc = 'Disabled', soc_10h %}
           {% set p3_chg, p3_soc = 'Disabled', s_min %}
           {% set p4_chg = 'Grid' if ((s_act < soc_18h) and (soc_18h > s_min)) else 'Disabled' %}

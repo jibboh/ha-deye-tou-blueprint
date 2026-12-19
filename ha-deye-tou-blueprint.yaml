@@ -140,18 +140,19 @@ actions:
       rendimiento_solar: !input rendimiento_solar
       factor_riesgo: !input factor_riesgo
       soc_objetivo_todo_valle: !input soc_objetivo_todo_valle
-      forecast_entry_1: !input forecast_entry_1
-      forecast_entry_2: !input forecast_entry_2
-      forecast_entry_3: !input forecast_entry_3
-      ahora_ts: "{{ as_timestamp(now() | as_local) }}"
-      hoy_str: "{{ (now() | as_local).strftime('%Y-%m-%d') }}"
-      manana_str: "{{ ((now() | as_local) + timedelta(days=1)).strftime('%Y-%m-%d') }}"
+      forecast_entries: >-
+        {{ [!input forecast_entry_1, !input forecast_entry_2, !input forecast_entry_3]
+           | reject('equalto', '') | unique | list }}
+      ahora_dt: "{{ now() | as_local }}"
+      ahora_ts: "{{ as_timestamp(ahora_dt) }}"
+      hoy_str: "{{ ahora_dt.strftime('%Y-%m-%d') }}"
+      manana_str: "{{ (ahora_dt + timedelta(days=1)).strftime('%Y-%m-%d') }}"
       festiu_raw: "{{ state_attr(festivos_calendar, 'start_time') }}"
       next_festiu_date: >-
         {% set raw = festiu_raw | default('', true) | string %}
         {% set dt = as_datetime(raw) if raw not in ['', 'none', 'None', 'unknown', 'unavailable'] else none %}
         {{ (as_local(dt) if dt and dt.tzinfo else dt).strftime('%Y-%m-%d') if dt is not none else '' }}
-      es_todo_valle: "{{ ((now() | as_local).weekday() in [5, 6]) or (next_festiu_date == hoy_str) }}"
+      es_todo_valle: "{{ (ahora_dt.weekday() in [5, 6]) or (next_festiu_date == hoy_str) }}"
       tipo_dia: "{{ 'weekend' if es_todo_valle else 'workday' }}"
       potencia_contratada: >-
         {% set val = states(potencia_contratada_input) | float(-1) %}
@@ -162,13 +163,6 @@ actions:
       soc_actual_val: "{{ states(soc_sensor_id) | float(soc_min_val) }}"
       factor_solar: "{{ (rendimiento_solar | float(100)) / 100.0 }}"
       riesgo_val: "{{ [[factor_riesgo | float(0.25), 0.0] | max, 1.0] | min }}"
-      soc_prog_1: "{{ [80, soc_min_val] | max }}"
-      lista_strings_solar: >-
-        {{ [
-          forecast_entry_1 if (forecast_entry_1 is defined and forecast_entry_1) else none,
-          forecast_entry_2 if (forecast_entry_2 is defined and forecast_entry_2) else none,
-          forecast_entry_3 if (forecast_entry_3 is defined and forecast_entry_3) else none
-        ] | reject('none') | unique | list }}
       cap_bat_wh: >
         {% set raw_cap = (capacidad_bateria | string) | trim %}
         {% if states(raw_cap) not in ['unknown', 'unavailable', 'none', ''] %}
@@ -179,48 +173,12 @@ actions:
           {{ raw_cap | replace(',', '.') | float(0) }}
         {% endif %}
       franjas_def:
-        - id: valle
-          prog: 1
-          time: "00:00"
-          horas: "00:00-08:00"
-          h_ini: 0
-          h_fin: 8
-          cruza: false
-        - id: llano_1
-          prog: 2
-          time: "08:00"
-          horas: "08:00-10:00"
-          h_ini: 8
-          h_fin: 10
-          cruza: false
-        - id: punta_1
-          prog: 3
-          time: "10:00"
-          horas: "10:00-14:00"
-          h_ini: 10
-          h_fin: 14
-          cruza: false
-        - id: llano_2
-          prog: 4
-          time: "14:00"
-          horas: "14:00-18:00"
-          h_ini: 14
-          h_fin: 18
-          cruza: false
-        - id: punta_2
-          prog: 5
-          time: "18:00"
-          horas: "18:00-22:00"
-          h_ini: 18
-          h_fin: 22
-          cruza: false
-        - id: llano_3
-          prog: 6
-          time: "22:00"
-          horas: "22:00-00:00"
-          h_ini: 22
-          h_fin: 0
-          cruza: true
+        - {id: valle,   prog: 1, time: "00:00", horas: "00:00-08:00", h_ini: 0,  h_fin: 8,  cruza: false, punta: false}
+        - {id: llano_1, prog: 2, time: "08:00", horas: "08:00-10:00", h_ini: 8,  h_fin: 10, cruza: false, punta: false}
+        - {id: punta_1, prog: 3, time: "10:00", horas: "10:00-14:00", h_ini: 10, h_fin: 14, cruza: false, punta: true}
+        - {id: llano_2, prog: 4, time: "14:00", horas: "14:00-18:00", h_ini: 14, h_fin: 18, cruza: false, punta: false}
+        - {id: punta_2, prog: 5, time: "18:00", horas: "18:00-22:00", h_ini: 18, h_fin: 22, cruza: false, punta: true}
+        - {id: llano_3, prog: 6, time: "22:00", horas: "22:00-00:00", h_ini: 22, h_fin: 0,  cruza: true,  punta: false}
   - if:
       - condition: template
         value_template: "{{ states(ent_tou) not in ['Week', 'unknown', 'unavailable'] }}"
@@ -233,7 +191,7 @@ actions:
   - variables:
       previsiones_solar: []
   - repeat:
-      for_each: "{{ lista_strings_solar }}"
+      for_each: "{{ forecast_entries }}"
       sequence:
         - action: forecast_solar.get_forecast
           data:
@@ -249,22 +207,19 @@ actions:
       for_each: "{{ franjas_def }}"
       sequence:
         - variables:
-            f_id: "{{ repeat.item.id }}"
-            f_prog: "{{ repeat.item.prog | int }}"
-            f_time: "{{ repeat.item.time }}"
-            f_horas: "{{ repeat.item.horas }}"
+            f: "{{ repeat.item }}"
             h_ini_str: "{{ '%02d:00:00' | format(repeat.item.h_ini) }}"
             h_fin_str: "{{ '%02d:00:00' | format(repeat.item.h_fin) }}"
             hoy_f_ini_ts: "{{ as_timestamp(as_datetime(hoy_str ~ ' ' ~ h_ini_str) | as_local) | float(0) }}"
             hoy_f_fin_ts: >-
               {% set d_f = manana_str if repeat.item.cruza else hoy_str %}
               {{ as_timestamp(as_datetime(d_f ~ ' ' ~ h_fin_str) | as_local) | float(0) }}
-            es_activa_o_futura: "{{ (hoy_f_fin_ts | float(0)) > (ahora_ts | float(0)) }}"
-            ef_start_ts: "{{ ([hoy_f_ini_ts | float(0), ahora_ts | float(0)] | max) if es_activa_o_futura else (hoy_f_ini_ts | float(0)) }}"
-            ef_end_ts: "{{ hoy_f_fin_ts | float(0) }}"
+            es_activa_o_futura: "{{ hoy_f_fin_ts > (ahora_ts | float(0)) }}"
+            es_actual: "{{ (hoy_f_ini_ts <= (ahora_ts | float(0))) and es_activa_o_futura }}"
+            ef_start_ts: "{{ ([hoy_f_ini_ts, ahora_ts | float(0)] | max) if es_activa_o_futura else hoy_f_ini_ts }}"
+            ef_end_ts: "{{ hoy_f_fin_ts }}"
             dur_total: "{{ ((hoy_f_fin_ts - hoy_f_ini_ts) if (hoy_f_fin_ts - hoy_f_ini_ts) > 0 else 1.0) | float(1) }}"
-            dur_rest: "{{ ([hoy_f_fin_ts - (ef_start_ts | float(0)), 0.0] | max) | float(0) }}"
-            ratio_rest: "{{ ((dur_rest | float(0)) / (dur_total | float(1))) if es_activa_o_futura else 0.0 }}"
+            ratio_rest: "{{ (([hoy_f_fin_ts - (ef_start_ts | float(0)), 0.0] | max) / dur_total) if es_activa_o_futura else 0.0 }}"
             dias_franja: |
               {% if not es_activa_o_futura %}
                 {{ [] }}
@@ -274,7 +229,7 @@ actions:
                 {% set max_busqueda = 90 if tipo_dia == 'weekend' else 60 %}
                 {% for i in range(1, max_busqueda + 1) %}
                   {% if (ns.encontrados | length) < objetivo %}
-                    {% set dt_dia = (now() - timedelta(days=i)) | as_local %}
+                    {% set dt_dia = (ahora_dt - timedelta(days=i)) %}
                     {% set coincide = (dt_dia.weekday() in [5, 6]) if tipo_dia == 'weekend' else (dt_dia.weekday() not in [5, 6]) %}
                     {% if coincide %}
                       {% set d_ini_s = dt_dia.strftime('%Y-%m-%d') %}
@@ -282,7 +237,6 @@ actions:
                       {% set c_ini_ts = as_timestamp(as_datetime(d_ini_s ~ ' ' ~ h_ini_str) | as_local) | float(0) %}
                       {% set c_fin_ts = as_timestamp(as_datetime(d_fin_s ~ ' ' ~ h_fin_str) | as_local) | float(0) %}
                       {% set ns.encontrados = ns.encontrados + [{
-                        'fecha': d_ini_s,
                         'start_ts': c_ini_ts,
                         'end_ts': c_fin_ts,
                         'start_utc': c_ini_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
@@ -293,9 +247,7 @@ actions:
                 {% endfor %}
                 {{ ns.encontrados }}
               {% endif %}
-            acumulado_f:
-              wh_list: []
-              detalle: []
+            wh_list: []
         - repeat:
             for_each: "{{ dias_franja }}"
             sequence:
@@ -310,32 +262,21 @@ actions:
                   end_time: "{{ repeat.item.end_utc }}"
                 response_variable: stats_f_dia
               - variables:
-                  stats_map: >-
-                    {{ stats_f_dia.statistics if (stats_f_dia is defined and stats_f_dia.statistics is defined and stats_f_dia.statistics is mapping) else {} }}
-                  items_f: "{{ stats_map.get(sensor_id, []) }}"
+                  items_f: "{{ (stats_f_dia.statistics | default({})).get(sensor_id, []) }}"
                   s_ts: "{{ repeat.item.start_ts | float(0) }}"
                   e_ts: "{{ repeat.item.end_ts | float(0) }}"
                   wh_raw_f: |
                     {% set ns = namespace(suma=0.0) %}
                     {% for row in items_f %}
                       {% set r_ts = as_timestamp(row.start) | float(0) %}
-                      {% if r_ts >= (s_ts | float(0)) and r_ts < (e_ts | float(0)) %}
+                      {% if r_ts >= s_ts and r_ts < e_ts %}
                         {% set ns.suma = ns.suma + (row.change | float(0)) %}
                       {% endif %}
                     {% endfor %}
                     {{ (ns.suma * 1000.0) | round(1) }}
-                  wh_rest_f: "{{ ((wh_raw_f | float(0)) * (ratio_rest | float(1))) | round(1) }}"
-                  acumulado_f:
-                    wh_list: "{{ acumulado_f.wh_list + [wh_rest_f | float(0)] }}"
-                    detalle: >-
-                      {{ acumulado_f.detalle + [{
-                        'fecha': repeat.item.fecha,
-                        'wh_raw': wh_raw_f | float(0),
-                        'ratio_rest': (ratio_rest | float(1)) | round(3),
-                        'wh': wh_rest_f | float(0)
-                      }] }}
+                  wh_list: "{{ wh_list + [((wh_raw_f | float(0)) * (ratio_rest | float(1))) | round(1)] }}"
         - variables:
-            solar_franja_bruta: |
+            solar_corr: |
               {% if not es_activa_o_futura %}
                 0.0
               {% else %}
@@ -343,131 +284,104 @@ actions:
                 {% for wh_map in previsiones_solar %}
                   {% for ts_str, val in wh_map.items() %}
                     {% set ts = as_timestamp(ts_str) %}
-                    {% if ts is not none and (ts | float(0)) >= (ef_start_ts | float(0)) and (ts | float(0)) < (ef_end_ts | float(0)) %}
+                    {% if ts is not none and ts >= (ef_start_ts | float(0)) and ts < (ef_end_ts | float(0)) %}
                       {% set ns.suma = ns.suma + (val | float(0)) %}
                     {% endif %}
                   {% endfor %}
                 {% endfor %}
-                {{ ns.suma | round(1) }}
+                {{ ((ns.suma | float(0)) * (factor_solar | float(1))) | round(1) }}
               {% endif %}
-            solar_franja_corr: "{{ ((solar_franja_bruta | float(0)) * (factor_solar | float(1))) | round(1) }}"
-            n_d: "{{ acumulado_f.wh_list | length }}"
-            load_prom_f: "{{ (((acumulado_f.wh_list | sum) / n_d) | round(1)) if n_d > 0 else 0.0 }}"
-            load_max_f: "{{ ((acumulado_f.wh_list | max) | round(1)) if n_d > 0 else 0.0 }}"
-            neto_prom_f: "{{ ((load_prom_f | float(0)) - (solar_franja_corr | float(0))) | round(1) }}"
-            neto_max_f: "{{ ((load_max_f | float(0)) - (solar_franja_corr | float(0))) | round(1) }}"
-            f_entry:
-              id: "{{ f_id }}"
-              prog: "{{ f_prog }}"
-              data:
-                time: "{{ f_time }}"
-                tramo: "{{ f_id }}"
-                horas: "{{ f_horas }}"
-                es_activa_o_futura: "{{ es_activa_o_futura }}"
-                neto_promedio_wh: "{{ neto_prom_f | float(0) }}"
-                neto_max_wh: "{{ neto_max_f | float(0) }}"
-            lista_franjas_res: "{{ lista_franjas_res + [f_entry] }}"
+            n_d: "{{ wh_list | length }}"
+            neto_prom: "{{ (((wh_list | sum) / n_d) - (solar_corr | float(0))) | round(1) if n_d > 0 else 0.0 }}"
+            neto_max: "{{ ((wh_list | max) - (solar_corr | float(0))) | round(1) if n_d > 0 else 0.0 }}"
+            cap_safe: "{{ (cap_bat_wh | float(16500)) if (cap_bat_wh | float(0)) > 0 else 16500.0 }}"
+            neto_pond: "{{ (neto_prom | float(0)) + (riesgo_val | float(0.25)) * ((neto_max | float(0)) - (neto_prom | float(0))) }}"
+            net_pct: "{{ ((neto_pond | float(0)) / (cap_safe | float(16500)) * 100.0) if es_activa_o_futura else 0.0 }}"
+            lista_franjas_res: >-
+              {{ lista_franjas_res + [{
+                'prog': f.prog | int,
+                'time': f.time,
+                'punta': f.punta,
+                'es_activa_o_futura': es_activa_o_futura,
+                'es_actual': es_actual,
+                'net_pct': net_pct | float(0)
+              }] }}
   - variables:
       tou_plan: >
-        {% set d_p1 = (lista_franjas_res | selectattr('prog', 'equalto', 1) | map(attribute='data') | first | default({})) %}
-        {% set d_p2 = (lista_franjas_res | selectattr('prog', 'equalto', 2) | map(attribute='data') | first | default({})) %}
-        {% set d_p3 = (lista_franjas_res | selectattr('prog', 'equalto', 3) | map(attribute='data') | first | default({})) %}
-        {% set d_p4 = (lista_franjas_res | selectattr('prog', 'equalto', 4) | map(attribute='data') | first | default({})) %}
-        {% set d_p5 = (lista_franjas_res | selectattr('prog', 'equalto', 5) | map(attribute='data') | first | default({})) %}
-        {% set d_p6 = (lista_franjas_res | selectattr('prog', 'equalto', 6) | map(attribute='data') | first | default({})) %}
-        {% set cap = (cap_bat_wh | float(16500)) if (cap_bat_wh | float(0)) > 0 else 16500.0 %}
+        {% set fr = lista_franjas_res | sort(attribute='prog') %}
         {% set s_min = soc_min_val | int %}
         {% set s_act = soc_actual_val | float(s_min) %}
-        {% set r = riesgo_val | float(0.25) %}
-        {% set en_valle = (states(energy_period_sensor) == 'Valle') %}
         {% set soc_obj_valle = [[soc_objetivo_todo_valle | int(50), s_min] | max, 100] | min %}
-        {% set n_p2 = (((d_p2.get('neto_promedio_wh', 0) | float) + r * ((d_p2.get('neto_max_wh', 0) | float) - (d_p2.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p2.get('es_activa_o_futura', false) else 0.0 %}
-        {% set n_p3 = (((d_p3.get('neto_promedio_wh', 0) | float) + r * ((d_p3.get('neto_max_wh', 0) | float) - (d_p3.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p3.get('es_activa_o_futura', false) else 0.0 %}
-        {% set n_p4 = (((d_p4.get('neto_promedio_wh', 0) | float) + r * ((d_p4.get('neto_max_wh', 0) | float) - (d_p4.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p4.get('es_activa_o_futura', false) else 0.0 %}
-        {% set n_p5 = (((d_p5.get('neto_promedio_wh', 0) | float) + r * ((d_p5.get('neto_max_wh', 0) | float) - (d_p5.get('neto_promedio_wh', 0) | float))) / cap * 100.0) if d_p5.get('es_activa_o_futura', false) else 0.0 %}
+        {% set p_act = (fr | selectattr('es_actual') | map(attribute='prog') | first | default(0)) | int %}
+        {% set es_punta_act = (fr | selectattr('prog', 'equalto', p_act) | map(attribute='punta') | first | default(false)) %}
+        {% set rescate = (not es_punta_act) and (p_act > 0) and (s_act < s_min) %}
+        {% set ns = namespace(plan={}) %}
         {% if es_todo_valle %}
-          {% set p1_soc = soc_obj_valle %}
-          {% set p1_chg = 'Grid' if (en_valle and (s_act < soc_obj_valle)) else 'Disabled' %}
-          {% set p2_soc, p2_chg = s_min, 'Disabled' %}
-          {% set p3_soc, p3_chg = s_min, 'Disabled' %}
-          {% set p4_soc, p4_chg = s_min, 'Disabled' %}
-          {% set p5_soc, p5_chg = s_min, 'Disabled' %}
-          {% set p6_soc, p6_chg = s_min, 'Disabled' %}
+          {% for item in fr %}
+            {% set is_p1 = item.prog == 1 %}
+            {% set is_act = item.prog == p_act %}
+            {% set need_grid = (not item.punta) and is_act and ((is_p1 and s_act < soc_obj_valle) or rescate) %}
+            {% set soc = soc_obj_valle if (is_p1 or need_grid) else s_min %}
+            {% set ns.plan = ns.plan | combine({
+              'program_' ~ item.prog: item | combine({'soc': soc, 'charging': 'Grid' if need_grid else 'Disabled'})
+            }) %}
+          {% endfor %}
         {% else %}
-          {% set soc_18h = [[(s_min + ([0.0, n_p5] | max)) | round(0) | int, s_min] | max, 100] | min %}
-          {% set sup_p4 = [0.0, n_p4] | min %}
-          {% set rem_p5 = [0.0, ([0.0, n_p5] | max) + sup_p4] | max %}
-          {% set req_puntas = s_min + ([0.0, n_p3] | max) + rem_p5 %}
+          {% set n2 = (fr | selectattr('prog', 'equalto', 2) | map(attribute='net_pct') | first | default(0.0)) | float %}
+          {% set n3 = (fr | selectattr('prog', 'equalto', 3) | map(attribute='net_pct') | first | default(0.0)) | float %}
+          {% set n4 = (fr | selectattr('prog', 'equalto', 4) | map(attribute='net_pct') | first | default(0.0)) | float %}
+          {% set n5 = (fr | selectattr('prog', 'equalto', 5) | map(attribute='net_pct') | first | default(0.0)) | float %}
+          {% set soc_18h = [[(s_min + ([0.0, n5] | max)) | round(0) | int, s_min] | max, 100] | min %}
+          {% set sup_p4 = [0.0, n4] | min %}
+          {% set rem_p5 = [0.0, ([0.0, n5] | max) + sup_p4] | max %}
+          {% set req_puntas = s_min + ([0.0, n3] | max) + rem_p5 %}
           {% set soc_10h = [[([soc_18h, req_puntas] | max) | round(0) | int, s_min] | max, 100] | min %}
-          {% set soc_08h = [[(soc_10h + ([0.0, n_p2] | min)) | round(0) | int, s_min] | max, 100] | min %}
-          {% set rescate_laborable = en_valle and (s_act < s_min) %}
-          {% set p1_soc = soc_08h %}
-          {% set p1_chg = 'Grid' if (rescate_laborable or ((s_act < soc_08h) and (soc_08h > s_min))) else 'Disabled' %}
-          {% set p2_chg, p2_soc = 'Disabled', soc_10h %}
-          {% set p3_chg, p3_soc = 'Disabled', s_min %}
-          {% set p4_chg = 'Grid' if ((s_act < soc_18h) and (soc_18h > s_min)) else 'Disabled' %}
-          {% set p4_soc = soc_18h %}
-          {% set p5_chg, p5_soc = 'Disabled', s_min %}
-          {% set p6_chg, p6_soc = 'Disabled', s_min %}
+          {% set soc_08h = [[(soc_10h + ([0.0, n2] | min)) | round(0) | int, s_min] | max, 100] | min %}
+          {% set targets = {1: soc_08h, 2: soc_10h, 3: s_min, 4: soc_18h, 5: s_min, 6: s_min} %}
+          {% for item in fr %}
+            {% set t_soc = targets.get(item.prog, s_min) | int %}
+            {% set deficit_prog = (item.prog in [1, 4]) and (s_act < t_soc) and (t_soc > s_min) %}
+            {% set need_grid = (not item.punta) and (deficit_prog or ((item.prog == p_act) and rescate)) %}
+            {% set ns.plan = ns.plan | combine({
+              'program_' ~ item.prog: item | combine({'soc': t_soc, 'charging': 'Grid' if need_grid else 'Disabled'})
+            }) %}
+          {% endfor %}
         {% endif %}
-        {{ {
-          'program_1': d_p1 | combine({'soc': p1_soc, 'charging': p1_chg}),
-          'program_2': d_p2 | combine({'soc': p2_soc, 'charging': p2_chg}),
-          'program_3': d_p3 | combine({'soc': p3_soc, 'charging': p3_chg}),
-          'program_4': d_p4 | combine({'soc': p4_soc, 'charging': p4_chg}),
-          'program_5': d_p5 | combine({'soc': p5_soc, 'charging': p5_chg}),
-          'program_6': d_p6 | combine({'soc': p6_soc, 'charging': p6_chg})
-        } }}
+        {{ ns.plan }}
   - repeat:
-      for_each:
-        - prog: 1
-          datos: "{{ tou_plan.program_1 | default({}) }}"
-        - prog: 2
-          datos: "{{ tou_plan.program_2 | default({}) }}"
-        - prog: 3
-          datos: "{{ tou_plan.program_3 | default({}) }}"
-        - prog: 4
-          datos: "{{ tou_plan.program_4 | default({}) }}"
-        - prog: 5
-          datos: "{{ tou_plan.program_5 | default({}) }}"
-        - prog: 6
-          datos: "{{ tou_plan.program_6 | default({}) }}"
+      for_each: "{{ tou_plan | dictsort }}"
       sequence:
+        - variables:
+            datos: "{{ repeat.item[1] }}"
+            prog_num: "{{ repeat.item[0].split('_')[1] | int }}"
         - if:
             - condition: template
-              value_template: "{{ repeat.item.datos.es_activa_o_futura | default(false) }}"
+              value_template: "{{ datos.es_activa_o_futura | default(false) }}"
           then:
             - variables:
-                ent_time: "time.{{ dev }}_program_{{ repeat.item.prog }}_time"
-                ent_soc: "number.{{ dev }}_program_{{ repeat.item.prog }}_soc"
-                ent_chg: "select.{{ dev }}_program_{{ repeat.item.prog }}_charging"
-                ent_pwr: "number.{{ dev }}_program_{{ repeat.item.prog }}_power"
-                hora_norm: >-
-                  {% set t = repeat.item.datos.time | default('00:00') | string | trim %}
-                  {% set parts = t.split(':') %}
-                  {{ '%02d:%02d' | format(parts[0] | int(0), parts[1] | int(0)) if (parts | length >= 2) else '00:00' }}
-                nuevo_time: "{{ hora_norm }}:00"
-                es_en_curso: "{{ now().strftime('%H:%M:%S') >= nuevo_time }}"
-                nuevo_soc: "{{ [repeat.item.datos.soc | default(soc_min_val) | int(soc_min_val), soc_min_val] | max }}"
-                nuevo_chg: "{{ repeat.item.datos.charging | default('Disabled') }}"
+                base_id: "{{ dev }}_program_{{ prog_num }}"
+                ent_time: "time.{{ base_id }}_time"
+                ent_soc: "number.{{ base_id }}_soc"
+                ent_chg: "select.{{ base_id }}_charging"
+                ent_pwr: "number.{{ base_id }}_power"
+                nuevo_time: "{{ datos.time | default('00:00') }}:00"
+                es_en_curso: "{{ (now() | as_local).strftime('%H:%M:%S') >= nuevo_time }}"
+                nuevo_soc: "{{ [datos.soc | default(soc_min_val) | int(soc_min_val), soc_min_val] | max }}"
+                nuevo_chg: "{{ datos.charging | default('Disabled') }}"
             - if:
                 - condition: template
                   value_template: "{{ (not es_en_curso) and (states(ent_time) != nuevo_time) }}"
               then:
                 - action: time.set_value
-                  target:
-                    entity_id: "{{ ent_time }}"
-                  data:
-                    time: "{{ nuevo_time }}"
+                  target: {entity_id: "{{ ent_time }}"}
+                  data: {time: "{{ nuevo_time }}"}
             - if:
                 - condition: template
                   value_template: "{{ ((states(ent_pwr) | float(0)) - (potencia_contratada | float)) | abs >= 1 }}"
               then:
                 - action: number.set_value
-                  target:
-                    entity_id: "{{ ent_pwr }}"
-                  data:
-                    value: "{{ potencia_contratada }}"
+                  target: {entity_id: "{{ ent_pwr }}"}
+                  data: {value: "{{ potencia_contratada }}"}
             - if:
                 - condition: template
                   value_template: >-
@@ -475,16 +389,12 @@ actions:
                     {{ actual < 0 or ((actual - (nuevo_soc | int)) | abs >= 4) }}
               then:
                 - action: number.set_value
-                  target:
-                    entity_id: "{{ ent_soc }}"
-                  data:
-                    value: "{{ nuevo_soc }}"
+                  target: {entity_id: "{{ ent_soc }}"}
+                  data: {value: "{{ nuevo_soc }}"}
             - if:
                 - condition: template
                   value_template: "{{ states(ent_chg) != nuevo_chg }}"
               then:
                 - action: select.select_option
-                  target:
-                    entity_id: "{{ ent_chg }}"
-                  data:
-                    option: "{{ nuevo_chg }}"
+                  target: {entity_id: "{{ ent_chg }}"}
+                  data: {option: "{{ nuevo_chg }}"}

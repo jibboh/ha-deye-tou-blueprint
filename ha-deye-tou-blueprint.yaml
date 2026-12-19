@@ -10,7 +10,7 @@ blueprint:
       name: Prefijo del inversor Deye
       default: traster_inversor_deye
       selector:
-        text:
+        text: {}
     energy_period_sensor:
       name: Sensor de tramo eléctrico actual
       selector:
@@ -32,7 +32,7 @@ blueprint:
       name: Capacidad batería (Wh o entidad)
       default: sensor.traster_inversor_deye_battery_capacity
       selector:
-        text:
+        text: {}
     potencia_contratada_input:
       name: Potencia contratada (W)
       selector:

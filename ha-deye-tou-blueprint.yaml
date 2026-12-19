@@ -29,10 +29,11 @@ blueprint:
         entity:
           domain: sensor
     battery_capacity_sensor:
-      name: Capacidad batería (Wh o entidad)
+      name: Sensor de capacidad de batería
       default: sensor.traster_inversor_deye_battery_capacity
       selector:
-        text: {}
+        entity:
+          domain: sensor
     potencia_contratada_input:
       name: Potencia contratada (W)
       selector:
@@ -146,10 +147,10 @@ actions:
       hoy_str: "{{ ahora_dt.strftime('%Y-%m-%d') }}"
       manana_str: "{{ (ahora_dt + timedelta(days=1)).strftime('%Y-%m-%d') }}"
       festiu_raw: "{{ state_attr(festivos_calendar, 'start_time') }}"
-      festiu_dt: "{{ as_datetime(festiu_raw) if festiu_raw else none }}"
       next_festiu_date: >-
-        {% set dt = festiu_dt %}
-        {{ (as_local(dt) if dt and dt.tzinfo else dt).strftime('%Y-%m-%d') if dt else '' }}
+        {% set raw = festiu_raw | default('', true) | string %}
+        {% set dt = as_datetime(raw) if raw not in ['', 'none', 'None', 'unknown', 'unavailable'] else none %}
+        {{ (as_local(dt) if dt and dt.tzinfo else dt).strftime('%Y-%m-%d') if dt is not none else '' }}
       es_todo_valle: "{{ (ahora_dt.weekday() in [5, 6]) or (next_festiu_date == hoy_str) }}"
       tipo_dia: "{{ 'weekend' if es_todo_valle else 'workday' }}"
       potencia_contratada: >-

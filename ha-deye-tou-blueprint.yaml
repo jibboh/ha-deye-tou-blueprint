@@ -146,16 +146,15 @@ actions:
       forecast_entries: >-
         {{ [forecast_entry_1, forecast_entry_2, forecast_entry_3]
            | reject('in', ['', none]) | unique | list }}
-      ahora_dt: "{{ now() | as_local }}"
-      ahora_ts: "{{ as_timestamp(ahora_dt) }}"
-      hoy_str: "{{ ahora_dt.strftime('%Y-%m-%d') }}"
-      manana_str: "{{ (ahora_dt + timedelta(days=1)).strftime('%Y-%m-%d') }}"
+      ahora_ts: "{{ as_timestamp(now() | as_local) }}"
+      hoy_str: "{{ (now() | as_local).strftime('%Y-%m-%d') }}"
+      manana_str: "{{ ((now() | as_local) + timedelta(days=1)).strftime('%Y-%m-%d') }}"
       festiu_raw: "{{ state_attr(festivos_calendar, 'start_time') }}"
       next_festiu_date: >-
         {% set raw = festiu_raw | default('', true) | string %}
         {% set dt = as_datetime(raw) if raw not in ['', 'none', 'None', 'unknown', 'unavailable'] else none %}
         {{ (as_local(dt) if dt and dt.tzinfo else dt).strftime('%Y-%m-%d') if dt is not none else '' }}
-      es_todo_valle: "{{ (ahora_dt.weekday() in [5, 6]) or (next_festiu_date == hoy_str) }}"
+      es_todo_valle: "{{ ((now() | as_local).weekday() in [5, 6]) or (next_festiu_date == hoy_str) }}"
       tipo_dia: "{{ 'weekend' if es_todo_valle else 'workday' }}"
       potencia_contratada: >-
         {% set val = states(potencia_contratada_input) | float(-1) %}
@@ -232,7 +231,7 @@ actions:
                 {% set max_busqueda = 90 if tipo_dia == 'weekend' else 60 %}
                 {% for i in range(1, max_busqueda + 1) %}
                   {% if (ns.encontrados | length) < objetivo %}
-                    {% set dt_dia = (ahora_dt - timedelta(days=i)) %}
+                    {% set dt_dia = ((now() | as_local) - timedelta(days=i)) %}
                     {% set coincide = (dt_dia.weekday() in [5, 6]) if tipo_dia == 'weekend' else (dt_dia.weekday() not in [5, 6]) %}
                     {% if coincide %}
                       {% set d_ini_s = dt_dia.strftime('%Y-%m-%d') %}

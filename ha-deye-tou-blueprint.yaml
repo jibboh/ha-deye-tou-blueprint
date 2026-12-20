@@ -140,7 +140,8 @@ actions:
       soc_sensor_id: !input battery_soc_sensor
       capacidad_bateria: !input battery_capacity_sensor
       potencia_contratada_input: !input potencia_contratada_input
-      soc_min_val: "{{ (!input minimo_bateria_casa) | round(0) | int }}"
+      minimo_bateria_casa: !input minimo_bateria_casa
+      soc_min_val: "{{ minimo_bateria_casa | float(30) | round(0) | int }}"
       festivos_calendar: !input festivos_calendar
       num_days: !input num_days
       rendimiento_solar: !input rendimiento_solar
@@ -155,8 +156,8 @@ actions:
       ahora_ts: "{{ as_timestamp(now() | as_local) }}"
       hoy_str: "{{ (now() | as_local).strftime('%Y-%m-%d') }}"
       manana_str: "{{ ((now() | as_local) + timedelta(days=1)).strftime('%Y-%m-%d') }}"
-      es_todo_valle: "{{ ((now() | as_local).weekday() in [5, 6]) or is_state(festivos_calendar, 'on') }}"
-      tipo_dia: "{{ 'weekend' if es_todo_valle else 'workday' }}"
+      es_todo_valle: "{{ (((now() | as_local).weekday() in [5, 6]) or is_state(festivos_calendar, 'on')) | bool(False) }}"
+      tipo_dia: "{{ 'weekend' if (es_todo_valle | bool(False)) else 'workday' }}"
       potencia_contratada: >-
         {% set val = states(potencia_contratada_input) | float(-1) %}
         {{ val if val > 0 else 9200 }}
@@ -174,9 +175,9 @@ actions:
         {% endif %}
       franjas_def:
         - {id: valle,   prog: 1, time: "00:00", horas: "00:00-08:00", h_ini: 0,  h_fin: 8,  cruza: false, punta: false, tipo: "valle"}
-        - {id: llano_1, prog: 2, time: "08:00", horas: "08:00-10:00", h_ini: 8,  h_fin: 10, cruza: false, punta: true,  tipo: "llano"}
+        - {id: llano_1, prog: 2, time: "08:00", horas: "08:00-10:00", h_ini: 8,  h_fin: 10, cruza: false, punta: false, tipo: "llano"}
         - {id: punta_1, prog: 3, time: "10:00", horas: "10:00-14:00", h_ini: 10, h_fin: 14, cruza: false, punta: true,  tipo: "punta"}
-        - {id: llano_2, prog: 4, time: "14:00", horas: "14:00-18:00", h_ini: 14, h_fin: 18, cruza: false, punta: true,  tipo: "llano"}
+        - {id: llano_2, prog: 4, time: "14:00", horas: "14:00-18:00", h_ini: 14, h_fin: 18, cruza: false, punta: false, tipo: "llano"}
         - {id: punta_2, prog: 5, time: "18:00", horas: "18:00-22:00", h_ini: 18, h_fin: 22, cruza: false, punta: true,  tipo: "punta"}
         - {id: llano_3, prog: 6, time: "22:00", horas: "22:00-00:00", h_ini: 22, h_fin: 0,  cruza: true,  punta: false, tipo: "llano"}
   - if:
@@ -226,12 +227,13 @@ actions:
               {% else %}
                 {% set dt_now = now() | as_local %}
                 {% set objetivo = num_days | int(3) %}
+                {% set es_finde_modo = (tipo_dia == 'weekend') %}
                 {% set ns = namespace(dias=[]) %}
                 {% for i in range(1, 31) %}
                   {% if (ns.dias | length) < objetivo %}
                     {% set d = dt_now - timedelta(days=i) %}
                     {% set es_finde = d.weekday() in [5, 6] %}
-                    {% if (tipo_dia == 'weekend' and es_finde) or (tipo_dia != 'weekend' and not es_finde) %}
+                    {% if (es_finde_modo and es_finde) or ((not es_finde_modo) and (not es_finde)) %}
                       {% set d_ini = d.strftime('%Y-%m-%d') %}
                       {% set d_fin = ((d + timedelta(days=1)) if repeat.item.cruza else d).strftime('%Y-%m-%d') %}
                       {% set s_ts = as_timestamp(as_datetime(d_ini ~ ' ' ~ h_ini_str) | as_local) | float(0) %}
@@ -279,7 +281,7 @@ actions:
             activa_bool: "{{ (hoy_f_fin_ts | float(0)) > (ahora_ts | float(0)) }}"
             actual_bool: "{{ ((hoy_f_ini_ts | float(0)) <= (ahora_ts | float(0))) and ((hoy_f_fin_ts | float(0)) > (ahora_ts | float(0))) }}"
             solar_corr: |
-              {% if not activa_bool %}
+              {% if not (activa_bool | bool(False)) %}
                 0.0
               {% else %}
                 {% set ns = namespace(suma=0.0) %}
@@ -298,15 +300,15 @@ actions:
             neto_max: "{{ ((wh_list | max) - (solar_corr | float(0))) | round(1) if n_d > 0 else 0.0 }}"
             cap_safe: "{{ (cap_bat_wh | float(16400)) if (cap_bat_wh | float(0)) > 0 else 16400.0 }}"
             neto_pond: "{{ (neto_prom | float(0)) + (riesgo_val | float(0.25)) * ((neto_max | float(0)) - (neto_prom | float(0))) }}"
-            net_pct: "{{ ((neto_pond | float(0)) / (cap_safe | float(16400)) * 100.0) if activa_bool else 0.0 }}"
+            net_pct: "{{ ((neto_pond | float(0)) / (cap_safe | float(16400)) * 100.0) if (activa_bool | bool(False)) else 0.0 }}"
             lista_franjas_res: >-
               {{ lista_franjas_res + [{
                 'prog': f.prog | int,
                 'time': f.time,
                 'tipo': f.tipo,
                 'punta_base': f.punta | bool,
-                'es_activa_o_futura': 'true' if activa_bool else 'false',
-                'es_actual': 'true' if actual_bool else 'false',
+                'es_activa_o_futura': 'true' if (activa_bool | bool(False)) else 'false',
+                'es_actual': 'true' if (actual_bool | bool(False)) else 'false',
                 'net_pct': net_pct | float(0)
               }] }}
   - variables:

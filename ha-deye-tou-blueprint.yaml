@@ -322,12 +322,12 @@ actions:
         {% set ns = namespace(plan={}) %}
         {% if todo_valle %}
           {% for item in fr %}
-            {% set is_act = item.prog == p_act %}
-            {% set need_grid = is_act or (item.prog == 1) %}
             {% set ns.plan = ns.plan | combine({
               'program_' ~ item.prog: item | combine({
+                'tipo': 'valle',
+                'punta_base': false,
                 'soc': soc_finde,
-                'charging': 'Grid' if need_grid else 'Disabled'
+                'charging': 'Grid'
               })
             }) %}
           {% endfor %}

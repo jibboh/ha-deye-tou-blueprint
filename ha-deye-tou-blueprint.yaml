@@ -39,11 +39,16 @@ blueprint:
       selector:
         entity:
           domain: input_number
-    minimo_bateria_input:
+    minimo_bateria_casa:
       name: Mínimo de batería de la casa (%)
+      default: 30
       selector:
-        entity:
-          domain: input_number
+        number:
+          min: 10
+          max: 90
+          step: 1
+          unit_of_measurement: "%"
+          mode: box
     festivos_calendar:
       name: Calendario de festivos
       selector:
@@ -95,14 +100,15 @@ blueprint:
           step: 0.05
           mode: box
     soc_objetivo_todo_valle:
-      name: SOC objetivo en 00:00 (fin de semana/festivo)
-      default: 50
+      name: SOC fin de semana
+      default: 70
       selector:
         number:
           min: 10
           max: 100
           step: 1
           unit_of_measurement: "%"
+          mode: box
 
 mode: single
 
@@ -134,7 +140,7 @@ actions:
       soc_sensor_id: !input battery_soc_sensor
       capacidad_bateria: !input battery_capacity_sensor
       potencia_contratada_input: !input potencia_contratada_input
-      minimo_bateria_input: !input minimo_bateria_input
+      soc_min_val: "{{ (!input minimo_bateria_casa) | round(0) | int }}"
       festivos_calendar: !input festivos_calendar
       num_days: !input num_days
       rendimiento_solar: !input rendimiento_solar
@@ -149,19 +155,11 @@ actions:
       ahora_ts: "{{ as_timestamp(now() | as_local) }}"
       hoy_str: "{{ (now() | as_local).strftime('%Y-%m-%d') }}"
       manana_str: "{{ ((now() | as_local) + timedelta(days=1)).strftime('%Y-%m-%d') }}"
-      festiu_raw: "{{ state_attr(festivos_calendar, 'start_time') }}"
-      next_festiu_date: >-
-        {% set raw = festiu_raw | default('', true) | string %}
-        {% set dt = as_datetime(raw) if raw not in ['', 'none', 'None', 'unknown', 'unavailable'] else none %}
-        {{ (as_local(dt) if dt and dt.tzinfo else dt).strftime('%Y-%m-%d') if dt is not none else '' }}
-      es_todo_valle: "{{ ((now() | as_local).weekday() in [5, 6]) or (next_festiu_date == hoy_str) }}"
+      es_todo_valle: "{{ ((now() | as_local).weekday() in [5, 6]) or is_state(festivos_calendar, 'on') }}"
       tipo_dia: "{{ 'weekend' if es_todo_valle else 'workday' }}"
       potencia_contratada: >-
         {% set val = states(potencia_contratada_input) | float(-1) %}
         {{ val if val > 0 else 9200 }}
-      soc_min_val: >-
-        {% set val = states(minimo_bateria_input) | float(-1) %}
-        {{ (val | round(0) | int) if val >= 0 else 20 }}
       soc_actual_val: "{{ states(soc_sensor_id) | float(soc_min_val) }}"
       factor_solar: "{{ (rendimiento_solar | float(100)) / 100.0 }}"
       riesgo_val: "{{ [[factor_riesgo | float(0.25), 0.0] | max, 1.0] | min }}"
@@ -175,12 +173,12 @@ actions:
           {{ raw_cap | replace(',', '.') | float(0) }}
         {% endif %}
       franjas_def:
-        - {id: valle,   prog: 1, time: "00:00", horas: "00:00-08:00", h_ini: 0,  h_fin: 8,  cruza: false, punta: false}
-        - {id: llano_1, prog: 2, time: "08:00", horas: "08:00-10:00", h_ini: 8,  h_fin: 10, cruza: false, punta: false}
-        - {id: punta_1, prog: 3, time: "10:00", horas: "10:00-14:00", h_ini: 10, h_fin: 14, cruza: false, punta: true}
-        - {id: llano_2, prog: 4, time: "14:00", horas: "14:00-18:00", h_ini: 14, h_fin: 18, cruza: false, punta: false}
-        - {id: punta_2, prog: 5, time: "18:00", horas: "18:00-22:00", h_ini: 18, h_fin: 22, cruza: false, punta: true}
-        - {id: llano_3, prog: 6, time: "22:00", horas: "22:00-00:00", h_ini: 22, h_fin: 0,  cruza: true,  punta: false}
+        - {id: valle,   prog: 1, time: "00:00", horas: "00:00-08:00", h_ini: 0,  h_fin: 8,  cruza: false, punta: false, tipo: "valle"}
+        - {id: llano_1, prog: 2, time: "08:00", horas: "08:00-10:00", h_ini: 8,  h_fin: 10, cruza: false, punta: true,  tipo: "llano"}
+        - {id: punta_1, prog: 3, time: "10:00", horas: "10:00-14:00", h_ini: 10, h_fin: 14, cruza: false, punta: true,  tipo: "punta"}
+        - {id: llano_2, prog: 4, time: "14:00", horas: "14:00-18:00", h_ini: 14, h_fin: 18, cruza: false, punta: true,  tipo: "llano"}
+        - {id: punta_2, prog: 5, time: "18:00", horas: "18:00-22:00", h_ini: 18, h_fin: 22, cruza: false, punta: true,  tipo: "punta"}
+        - {id: llano_3, prog: 6, time: "22:00", horas: "22:00-00:00", h_ini: 22, h_fin: 0,  cruza: true,  punta: false, tipo: "llano"}
   - if:
       - condition: template
         value_template: "{{ states(ent_tou) not in ['Week', 'unknown', 'unavailable'] }}"
@@ -216,38 +214,38 @@ actions:
             hoy_f_fin_ts: >-
               {% set d_f = manana_str if repeat.item.cruza else hoy_str %}
               {{ as_timestamp(as_datetime(d_f ~ ' ' ~ h_fin_str) | as_local) | float(0) }}
-            es_activa_o_futura: "{{ hoy_f_fin_ts > (ahora_ts | float(0)) }}"
-            es_actual: "{{ (hoy_f_ini_ts <= (ahora_ts | float(0))) and (hoy_f_fin_ts > (ahora_ts | float(0))) }}"
             ef_start_ts: "{{ ([hoy_f_ini_ts, ahora_ts | float(0)] | max) if (hoy_f_fin_ts > (ahora_ts | float(0))) else hoy_f_ini_ts }}"
             ef_end_ts: "{{ hoy_f_fin_ts }}"
             dur_total: "{{ ((hoy_f_fin_ts - hoy_f_ini_ts) if (hoy_f_fin_ts - hoy_f_ini_ts) > 0 else 1.0) | float(1) }}"
             ratio_rest: "{{ (([hoy_f_fin_ts - (ef_start_ts | float(0)), 0.0] | max) / dur_total) if (hoy_f_fin_ts > (ahora_ts | float(0))) else 0.0 }}"
-            dias_franja: |
-              {% if not (hoy_f_fin_ts > (ahora_ts | float(0))) %}
+            dias_franja: >-
+              {% set fin_ts = hoy_f_fin_ts | float(0) %}
+              {% set ahora = ahora_ts | float(0) %}
+              {% if fin_ts <= ahora %}
                 {{ [] }}
               {% else %}
-                {% set ns = namespace(encontrados=[]) %}
-                {% set objetivo = num_days | int %}
-                {% set max_busqueda = 90 if tipo_dia == 'weekend' else 60 %}
-                {% for i in range(1, max_busqueda + 1) %}
-                  {% if (ns.encontrados | length) < objetivo %}
-                    {% set dt_dia = ((now() | as_local) - timedelta(days=i)) %}
-                    {% set coincide = (dt_dia.weekday() in [5, 6]) if tipo_dia == 'weekend' else (dt_dia.weekday() not in [5, 6]) %}
-                    {% if coincide %}
-                      {% set d_ini_s = dt_dia.strftime('%Y-%m-%d') %}
-                      {% set d_fin_s = ((dt_dia + timedelta(days=1)) if repeat.item.cruza else dt_dia).strftime('%Y-%m-%d') %}
-                      {% set c_ini_ts = as_timestamp(as_datetime(d_ini_s ~ ' ' ~ h_ini_str) | as_local) | float(0) %}
-                      {% set c_fin_ts = as_timestamp(as_datetime(d_fin_s ~ ' ' ~ h_fin_str) | as_local) | float(0) %}
-                      {% set ns.encontrados = ns.encontrados + [{
-                        'start_ts': c_ini_ts,
-                        'end_ts': c_fin_ts,
-                        'start_utc': c_ini_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
-                        'end_utc': c_fin_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
+                {% set dt_now = now() | as_local %}
+                {% set objetivo = num_days | int(3) %}
+                {% set ns = namespace(dias=[]) %}
+                {% for i in range(1, 31) %}
+                  {% if (ns.dias | length) < objetivo %}
+                    {% set d = dt_now - timedelta(days=i) %}
+                    {% set es_finde = d.weekday() in [5, 6] %}
+                    {% if (tipo_dia == 'weekend' and es_finde) or (tipo_dia != 'weekend' and not es_finde) %}
+                      {% set d_ini = d.strftime('%Y-%m-%d') %}
+                      {% set d_fin = ((d + timedelta(days=1)) if repeat.item.cruza else d).strftime('%Y-%m-%d') %}
+                      {% set s_ts = as_timestamp(as_datetime(d_ini ~ ' ' ~ h_ini_str) | as_local) | float(0) %}
+                      {% set e_ts = as_timestamp(as_datetime(d_fin ~ ' ' ~ h_fin_str) | as_local) | float(0) %}
+                      {% set ns.dias = ns.dias + [{
+                        'start_ts': s_ts,
+                        'end_ts': e_ts,
+                        'start_utc': s_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                        'end_utc': e_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
                       }] %}
                     {% endif %}
                   {% endif %}
                 {% endfor %}
-                {{ ns.encontrados }}
+                {{ ns.dias }}
               {% endif %}
             wh_list: []
         - repeat:
@@ -278,10 +276,10 @@ actions:
                     {{ (ns.suma * 1000.0) | round(1) }}
                   wh_list: "{{ wh_list + [((wh_raw_f | float(0)) * (ratio_rest | float(1))) | round(1)] }}"
         - variables:
-            activa_str: "{{ 'true' if ((hoy_f_fin_ts | float(0)) > (ahora_ts | float(0))) else 'false' }}"
-            actual_str: "{{ 'true' if (((hoy_f_ini_ts | float(0)) <= (ahora_ts | float(0))) and ((hoy_f_fin_ts | float(0)) > (ahora_ts | float(0)))) else 'false' }}"
+            activa_bool: "{{ (hoy_f_fin_ts | float(0)) > (ahora_ts | float(0)) }}"
+            actual_bool: "{{ ((hoy_f_ini_ts | float(0)) <= (ahora_ts | float(0))) and ((hoy_f_fin_ts | float(0)) > (ahora_ts | float(0))) }}"
             solar_corr: |
-              {% if activa_str != 'true' %}
+              {% if not activa_bool %}
                 0.0
               {% else %}
                 {% set ns = namespace(suma=0.0) %}
@@ -298,16 +296,17 @@ actions:
             n_d: "{{ wh_list | length }}"
             neto_prom: "{{ (((wh_list | sum) / n_d) - (solar_corr | float(0))) | round(1) if n_d > 0 else 0.0 }}"
             neto_max: "{{ ((wh_list | max) - (solar_corr | float(0))) | round(1) if n_d > 0 else 0.0 }}"
-            cap_safe: "{{ (cap_bat_wh | float(16500)) if (cap_bat_wh | float(0)) > 0 else 16500.0 }}"
+            cap_safe: "{{ (cap_bat_wh | float(16400)) if (cap_bat_wh | float(0)) > 0 else 16400.0 }}"
             neto_pond: "{{ (neto_prom | float(0)) + (riesgo_val | float(0.25)) * ((neto_max | float(0)) - (neto_prom | float(0))) }}"
-            net_pct: "{{ ((neto_pond | float(0)) / (cap_safe | float(16500)) * 100.0) if activa_str == 'true' else 0.0 }}"
+            net_pct: "{{ ((neto_pond | float(0)) / (cap_safe | float(16400)) * 100.0) if activa_bool else 0.0 }}"
             lista_franjas_res: >-
               {{ lista_franjas_res + [{
                 'prog': f.prog | int,
                 'time': f.time,
-                'punta': 'true' if (f.punta | bool) else 'false',
-                'es_activa_o_futura': activa_str,
-                'es_actual': actual_str,
+                'tipo': f.tipo,
+                'punta_base': f.punta | bool,
+                'es_activa_o_futura': 'true' if activa_bool else 'false',
+                'es_actual': 'true' if actual_bool else 'false',
                 'net_pct': net_pct | float(0)
               }] }}
   - variables:
@@ -315,41 +314,60 @@ actions:
         {% set fr = lista_franjas_res | sort(attribute='prog') %}
         {% set s_min = soc_min_val | int %}
         {% set s_act = soc_actual_val | float(s_min) %}
-        {% set es_todo_valle_bool = (es_todo_valle | string | lower) in ['true', '1'] %}
-        {% set soc_obj_valle = [[soc_objetivo_todo_valle | int(50), s_min] | max, 100] | min %}
+        {% set todo_valle = es_todo_valle | bool(False) %}
+        {% set soc_finde = [[soc_objetivo_todo_valle | int(70), s_min] | max, 100] | min %}
         {% set p_act = (fr | selectattr('es_actual', 'equalto', 'true') | map(attribute='prog') | first | default(0)) | int %}
-        {% set es_punta_act = (not es_todo_valle_bool) and ((fr | selectattr('prog', 'equalto', p_act) | map(attribute='punta') | first | default('false')) == 'true') %}
-        {% set rescate = (not es_punta_act) and (p_act > 0) and (s_act < s_min) %}
         {% set ns = namespace(plan={}) %}
-        {% if es_todo_valle_bool %}
+        {% if todo_valle %}
           {% for item in fr %}
-            {% set is_p1 = item.prog == 1 %}
             {% set is_act = item.prog == p_act %}
-            {% set need_grid = is_act and ((is_p1 and s_act < soc_obj_valle) or rescate) %}
-            {% set soc = soc_obj_valle if (is_p1 or need_grid) else s_min %}
+            {% set need_grid = is_act or (item.prog == 1) %}
             {% set ns.plan = ns.plan | combine({
-              'program_' ~ item.prog: item | combine({'soc': soc, 'charging': 'Grid' if need_grid else 'Disabled'})
+              'program_' ~ item.prog: item | combine({
+                'soc': soc_finde,
+                'charging': 'Grid' if need_grid else 'Disabled'
+              })
             }) %}
           {% endfor %}
         {% else %}
+          {% set n1 = (fr | selectattr('prog', 'equalto', 1) | map(attribute='net_pct') | first | default(0.0)) | float %}
           {% set n2 = (fr | selectattr('prog', 'equalto', 2) | map(attribute='net_pct') | first | default(0.0)) | float %}
           {% set n3 = (fr | selectattr('prog', 'equalto', 3) | map(attribute='net_pct') | first | default(0.0)) | float %}
           {% set n4 = (fr | selectattr('prog', 'equalto', 4) | map(attribute='net_pct') | first | default(0.0)) | float %}
           {% set n5 = (fr | selectattr('prog', 'equalto', 5) | map(attribute='net_pct') | first | default(0.0)) | float %}
-          {% set soc_18h = [[(s_min + ([0.0, n5] | max)) | round(0) | int, s_min] | max, 100] | min %}
-          {% set sup_p4 = [0.0, n4] | min %}
-          {% set rem_p5 = [0.0, ([0.0, n5] | max) + sup_p4] | max %}
-          {% set req_puntas = s_min + ([0.0, n3] | max) + rem_p5 %}
-          {% set soc_10h = [[([soc_18h, req_puntas] | max) | round(0) | int, s_min] | max, 100] | min %}
-          {% set soc_08h = [[(soc_10h + ([0.0, n2] | min)) | round(0) | int, s_min] | max, 100] | min %}
-          {% set targets = {1: soc_08h, 2: soc_10h, 3: s_min, 4: soc_18h, 5: s_min, 6: s_min} %}
+          {% set n6 = (fr | selectattr('prog', 'equalto', 6) | map(attribute='net_pct') | first | default(0.0)) | float %}
+          {% set deficit_dia = [0.0, n1 + n2 + n3 + n4 + n5 + n6] | max %}
+          {% set soc_valle = [[(s_min + deficit_dia) | round(0) | int, s_min] | max, 100] | min %}
+          {% set deficit_p1 = [0.0, n3] | max %}
+          {% set deficit_p2 = [0.0, n5] | max %}
+          {% set soc_llano_1 = [[(s_min + deficit_p1) | round(0) | int, s_min] | max, 100] | min %}
+          {% set soc_llano_2 = [[(s_min + deficit_p2) | round(0) | int, s_min] | max, 100] | min %}
           {% for item in fr %}
-            {% set t_soc = targets.get(item.prog, s_min) | int %}
-            {% set is_punta = item.punta == 'true' %}
-            {% set deficit_prog = (item.prog in [1, 4]) and (s_act < t_soc) and (t_soc > s_min) %}
-            {% set need_grid = (not is_punta) and (deficit_prog or ((item.prog == p_act) and rescate)) %}
+            {% set is_punta = item.punta_base | bool %}
+            {% set rescate_act = (item.prog == p_act) and (not is_punta) and (s_act < s_min) %}
+            {% if item.prog == 1 %}
+              {% set t_soc = soc_valle %}
+              {% set need_grid = (t_soc > s_act) or rescate_act %}
+            {% elif item.prog == 2 %}
+              {% set empuje = (soc_llano_1 > soc_valle) and (s_act < soc_llano_1) %}
+              {% set t_soc = soc_llano_1 if empuje else s_min %}
+              {% set need_grid = empuje or rescate_act %}
+            {% elif item.prog == 4 %}
+              {% set empuje = (soc_llano_2 > soc_valle) and (s_act < soc_llano_2) %}
+              {% set t_soc = soc_llano_2 if empuje else s_min %}
+              {% set need_grid = empuje or rescate_act %}
+            {% elif item.prog == 6 %}
+              {% set t_soc = s_min %}
+              {% set need_grid = rescate_act %}
+            {% else %}
+              {% set t_soc = s_min %}
+              {% set need_grid = false %}
+            {% endif %}
             {% set ns.plan = ns.plan | combine({
-              'program_' ~ item.prog: item | combine({'soc': t_soc, 'charging': 'Grid' if need_grid else 'Disabled'})
+              'program_' ~ item.prog: item | combine({
+                'soc': t_soc,
+                'charging': 'Grid' if need_grid else 'Disabled'
+              })
             }) %}
           {% endfor %}
         {% endif %}

@@ -167,6 +167,7 @@ triggers:
   entity_id: !input min_soc_input
 - trigger: state
   entity_id: !input weather_entity
+  to:
 
 conditions: []
 

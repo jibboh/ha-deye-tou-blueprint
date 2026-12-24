@@ -222,6 +222,13 @@ actions:
   - condition: trigger
     id: grid_back
   then:
+  # A cut shorter than 10 s was never announced: stay quiet, unless loads are waiting to be restored.
+  - if:
+    - >-
+      {{ states.scene.deye_offgrid_previ is none and
+         (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() < 10 }}
+    then:
+    - stop: Microtall ignorat
   - variables:
       notify_ids: !input notify_entities
       keyboard: !input restore_keyboard

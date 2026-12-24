@@ -1,5 +1,4 @@
 """Power cuts and what makes the automation run."""
-import pytest
 
 
 async def cut(house):
@@ -47,9 +46,6 @@ async def test_second_cut_does_not_forget_the_first_snapshot(make_house):
     assert [state(house, e) for e in SWITCH_IDS] == ["on", "off", "on"]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Known bug: after a cut shorter than 10 s the 'grid is back' branch still runs "
-    "and sends a message, although no cut was ever announced."))
 async def test_short_flicker_is_ignored(make_house):
     house = await make_house()
     house.set("binary_sensor.grid", "off")
@@ -57,6 +53,27 @@ async def test_short_flicker_is_ignored(make_house):
     house.set("binary_sensor.grid", "on")
     await house.settle(11)
     assert house.calls == []
+
+
+async def test_loads_are_restored_even_if_the_last_dip_was_short(make_house):
+    house = await make_house()
+    await cut(house)
+    house.set("binary_sensor.grid", "on")  # back for 1 s, gone again for 1 s
+    await house.settle(1)
+    house.set("binary_sensor.grid", "off")
+    await house.settle(1)
+    await restore(house)
+    assert [state(house, e) for e in SWITCH_IDS] == ["on", "off", "on"]
+
+
+async def test_return_is_announced_even_if_there_was_nothing_to_shed(make_house):
+    house = await make_house()
+    for entity_id in SWITCH_IDS:
+        house.set(entity_id, "off")
+    await cut(house)
+    house.calls.clear()
+    await restore(house)
+    assert len(house.called("telegram_bot.send_message")) == 1
 
 
 async def test_weather_attribute_updates_do_not_recalculate(make_house):

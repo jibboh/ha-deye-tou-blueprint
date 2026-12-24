@@ -1,10 +1,10 @@
 blueprint:
-  name: Deye - TOU v2 (cobrir punta + off-grid)
+  name: Deye - Gestió d'energia (TOU + off-grid)
   description: >-
     Carrega en vall/pla només per cobrir la punta, reté fora de punta, puja la
     reserva si es preveu pluja forta i apaga les càrregues grans quan cau la xarxa.
   domain: automation
-  source_url: https://github.com/jibboh/ha-deye-tou-blueprint/blob/main/deye_tou_v2.yaml
+  source_url: https://github.com/jibboh/ha-deye-tou-blueprint/blob/main/deye_energia_casa.yaml
   input:
     deye_prefix:
       name: Prefix de l'inversor

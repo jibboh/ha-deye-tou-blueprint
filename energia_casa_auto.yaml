@@ -1,0 +1,570 @@
+blueprint:
+  name: "Gestió d'energia autoajustable: bateria, tarifa i off-grid"
+  description: >-
+    Per a inversors Deye. Calcula el marge de càrrega a partir dels preus i del
+    rendiment real de la bateria, aprèn l'error de la previsió solar, deixa lloc
+    per a l'excedent, puja la reserva amb pluja forta i gestiona l'off-grid.
+    Requereix l'export d'excedents activat per aprendre bé la producció solar.
+  domain: automation
+  source_url: https://github.com/jibboh/ha-deye-tou-blueprint/blob/energia-auto/energia_casa_auto.yaml
+  input:
+    deye_prefix:
+      name: Prefix de l'inversor
+      default: traster_inversor_deye
+      selector:
+        text: {}
+    energy_period_sensor:
+      name: Sensor de tram
+      selector:
+        entity:
+          domain: sensor
+    load_sensor:
+      name: Sensor d'energia de consum
+      selector:
+        entity:
+          domain: sensor
+    soc_sensor:
+      name: Sensor SoC
+      selector:
+        entity:
+          domain: sensor
+    capacity_sensor:
+      name: Sensor de capacitat (kWh)
+      selector:
+        entity:
+          domain: sensor
+    power_input:
+      name: Potència contractada (W)
+      selector:
+        entity:
+          domain: input_number
+    min_soc_input:
+      name: SoC mínim normal (%)
+      selector:
+        entity:
+          domain: input_number
+    holidays:
+      name: Calendari de festius
+      selector:
+        entity:
+          domain: calendar
+    forecast_entries:
+      name: Entrades Forecast.Solar
+      selector:
+        object: {}
+    weather_entity:
+      name: Previsió meteorològica
+      default: weather.openweathermap
+      selector:
+        entity:
+          domain: weather
+    storm_soc:
+      name: Reserva amb pluja forta (%)
+      default: 60
+      selector:
+        number:
+          min: 20
+          max: 100
+    storm_mm_24h:
+      name: Llindar de pluja en 24 h (mm)
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 200
+    storm_mm_h:
+      name: Llindar de pluja en 1 h (mm)
+      default: 8
+      selector:
+        number:
+          min: 1
+          max: 100
+    pv_sensor:
+      name: Sensor d'energia solar produïda (total)
+      selector:
+        entity:
+          domain: sensor
+    forecast_power_sensors:
+      name: Sensors Forecast.Solar "power production now"
+      selector:
+        entity:
+          domain: sensor
+          multiple: true
+    charge_sensor:
+      name: Sensor d'energia carregada a la bateria (total)
+      selector:
+        entity:
+          domain: sensor
+    discharge_sensor:
+      name: Sensor d'energia descarregada de la bateria (total)
+      selector:
+        entity:
+          domain: sensor
+    price_peak:
+      name: Preu punta (€/kWh)
+      default: 0.256
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 0.001
+          mode: box
+    price_flat:
+      name: Preu pla (€/kWh)
+      default: 0.152
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 0.001
+          mode: box
+    price_valley:
+      name: Preu vall (€/kWh)
+      default: 0.123
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 0.001
+          mode: box
+    price_export:
+      name: Preu excedents (€/kWh)
+      default: 0.04
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 0.001
+          mode: box
+    conversion_pct:
+      name: Rendiment de conversió de l'inversor (%)
+      default: 95
+      selector:
+        number:
+          min: 80
+          max: 100
+          step: 1
+          mode: box
+    history_days:
+      name: Dies d'històric
+      default: 28
+      selector:
+        number:
+          min: 14
+          max: 42
+          step: 1
+          mode: box
+    solar_pct:
+      name: Factor solar inicial, mentre no hi ha prou dades (%)
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 150
+          step: 1
+          mode: box
+    weekend_soc:
+      name: SoC cap de setmana i festius
+      default: 70
+      selector:
+        number:
+          min: 10
+          max: 100
+    grid_sensor:
+      name: Off-grid - Sensor de xarxa (on = hi ha llum)
+      selector:
+        entity:
+          domain: binary_sensor
+    offgrid_climates:
+      name: Off-grid - Climes a apagar
+      default: []
+      selector:
+        entity:
+          domain: climate
+          multiple: true
+    offgrid_switches:
+      name: Off-grid - Endolls i interruptors a apagar
+      description: >-
+        No hi posis res que alimenti la bomba d'aigua, neveres, llums o el router.
+      default: []
+      selector:
+        entity:
+          domain: switch
+          multiple: true
+    notify_entities:
+      name: Off-grid - Avisos per Telegram
+      default: []
+      selector:
+        entity:
+          domain: notify
+          multiple: true
+    restore_keyboard:
+      name: Off-grid - Botó de Telegram quan torna la llum (opcional)
+      default: ''
+      selector:
+        text: {}
+
+mode: parallel
+max: 6
+
+triggers:
+- trigger: state
+  entity_id: !input grid_sensor
+  to: 'off'
+  for:
+    seconds: 10
+  id: grid_lost
+- trigger: state
+  entity_id: !input grid_sensor
+  from: 'off'
+  to: 'on'
+  for:
+    seconds: 10
+  id: grid_back
+- trigger: time_pattern
+  hours: /1
+  minutes: 5
+- trigger: state
+  entity_id: !input energy_period_sensor
+  to:
+- trigger: state
+  entity_id: !input min_soc_input
+- trigger: state
+  entity_id: !input weather_entity
+  to:
+
+conditions: []
+
+actions:
+# --- Off-grid: cau la xarxa ---
+- if:
+  - condition: trigger
+    id: grid_lost
+  then:
+  - variables:
+      climates: !input offgrid_climates
+      switches: !input offgrid_switches
+      notify_ids: !input notify_entities
+      soc_id: !input soc_sensor
+  - variables:
+      were_on: "{{ switches | select('is_state', 'on') | list }}"
+  - if:
+    - "{{ were_on | count > 0 }}"
+    then:
+    - action: scene.create
+      data:
+        scene_id: deye_offgrid_previ
+        snapshot_entities: "{{ were_on }}"
+  - if:
+    - "{{ climates | count > 0 }}"
+    then:
+    - action: climate.turn_off
+      target:
+        entity_id: "{{ climates }}"
+      continue_on_error: true
+  - if:
+    - "{{ were_on | count > 0 }}"
+    then:
+    - action: homeassistant.turn_off
+      target:
+        entity_id: "{{ were_on }}"
+      continue_on_error: true
+  - if:
+    - "{{ notify_ids | count > 0 }}"
+    then:
+    - action: telegram_bot.send_message
+      data:
+        entity_id: "{{ notify_ids }}"
+        title: ALERTA
+        message: >-
+          La xarxa elèctrica ha caigut. Funcionem amb bateria ({{ states(soc_id) }}%).
+          He apagat les càrregues grans.
+      continue_on_error: true
+  - stop: Off-grid gestionat
+# --- Off-grid: torna la xarxa ---
+- if:
+  - condition: trigger
+    id: grid_back
+  then:
+  - variables:
+      notify_ids: !input notify_entities
+      keyboard: !input restore_keyboard
+  - if:
+    - "{{ states.scene.deye_offgrid_previ is not none }}"
+    then:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.deye_offgrid_previ
+      continue_on_error: true
+    - action: scene.delete
+      target:
+        entity_id: scene.deye_offgrid_previ
+      continue_on_error: true
+  - if:
+    - "{{ notify_ids | count > 0 }}"
+    then:
+    - if:
+      - "{{ keyboard != '' }}"
+      then:
+      - action: telegram_bot.send_message
+        data:
+          entity_id: "{{ notify_ids }}"
+          message: La xarxa elèctrica torna a funcionar. La climatització continua apagada.
+          inline_keyboard:
+          - "{{ keyboard }}"
+        continue_on_error: true
+      else:
+      - action: telegram_bot.send_message
+        data:
+          entity_id: "{{ notify_ids }}"
+          message: La xarxa elèctrica torna a funcionar. La climatització continua apagada.
+        continue_on_error: true
+  - stop: Xarxa recuperada
+# --- Programació TOU ---
+- delay:
+    seconds: 5
+- variables:
+    dev: !input deye_prefix
+    load_id: !input load_sensor
+    soc_id: !input soc_sensor
+    cap_id: !input capacity_sensor
+    power_id: !input power_input
+    min_id: !input min_soc_input
+    holidays: !input holidays
+    entries: !input forecast_entries
+    weather_id: !input weather_entity
+    storm_soc: !input storm_soc
+    storm_mm_24h: !input storm_mm_24h
+    storm_mm_h: !input storm_mm_h
+    price_peak: !input price_peak
+    price_flat: !input price_flat
+    price_valley: !input price_valley
+    price_export: !input price_export
+    conversion_pct: !input conversion_pct
+    history_days: !input history_days
+    solar_pct: !input solar_pct
+    pv_id: !input pv_sensor
+    fc_ids: !input forecast_power_sensors
+    chg_id: !input charge_sensor
+    dis_id: !input discharge_sensor
+    weekend_soc: !input weekend_soc
+- condition: template
+  value_template: "{{ states(soc_id) | is_number and states(cap_id) | is_number }}"
+- action: recorder.get_statistics
+  data:
+    statistic_ids: "{{ [load_id, pv_id, chg_id, dis_id] + fc_ids }}"
+    period: hour
+    types:
+    - change
+    - mean
+    start_time: "{{ (today_at('00:00') - timedelta(days=history_days | int)).isoformat() }}"
+    end_time: "{{ today_at('00:00').isoformat() }}"
+  response_variable: stats
+- action: calendar.get_events
+  target:
+    entity_id: "{{ holidays }}"
+  data:
+    start_date_time: "{{ (today_at('00:00') - timedelta(days=history_days | int)).isoformat() }}"
+    end_date_time: "{{ today_at('00:00').isoformat() }}"
+  response_variable: past
+  continue_on_error: true
+- action: weather.get_forecasts
+  target:
+    entity_id: "{{ weather_id }}"
+  data:
+    type: hourly
+  response_variable: wx
+  continue_on_error: true
+- variables:
+    storm: >-
+      {% set f = wx[weather_id].forecast[:24] if wx is defined else [] %}
+      {% set mm = f | map(attribute='precipitation') | map('float', 0) | list %}
+      {% set bad = f | selectattr('condition', 'in', ['pouring', 'lightning', 'lightning-rainy']) | list %}
+      {{ mm | length > 0 and (mm | sum >= storm_mm_24h or mm | max >= storm_mm_h or bad | length > 0) }}
+# Previsió solar d'avui, hora a hora (Wh)
+- variables:
+    solar: "{{ [0] * 24 }}"
+- repeat:
+    for_each: "{{ entries }}"
+    sequence:
+    - action: forecast_solar.get_forecast
+      data:
+        config_entry: "{{ repeat.item }}"
+      response_variable: fc
+      continue_on_error: true
+    - variables:
+        solar: >-
+          {% set ns = namespace(h=solar) %}
+          {% if fc is defined %}
+            {% for k, v in fc.wh_period.items() %}
+              {% set t = as_local(as_datetime(k)) %}
+              {% if t.date() == now().date() %}
+                {% set ns.h = ns.h[:t.hour] + [ns.h[t.hour] + v] + ns.h[t.hour + 1:] %}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {{ ns.h }}
+# Quant de la previsió solar s'ha complert realment
+- variables:
+    solar_factor: >-
+      {% set ns = namespace(fc={}, real=0, pred=0) %}
+      {% for id in fc_ids %}
+        {% for r in stats.statistics.get(id, []) %}
+          {% set k = r.start | string %}
+          {% set ns.fc = ns.fc | combine({k: ns.fc.get(k, 0) + (r.mean | float(0)) / 1000}) %}
+        {% endfor %}
+      {% endfor %}
+      {% for r in stats.statistics.get(pv_id, []) %}
+        {% set p = ns.fc.get(r.start | string, 0) %}
+        {% if p > 0.3 %}
+          {% set ns.pred = ns.pred + p %}
+          {% set ns.real = ns.real + (r.change | float(0)) %}
+        {% endif %}
+      {% endfor %}
+      {{ ([[ns.real / ns.pred, 0.3] | max, 1.3] | min) | round(2) if ns.pred >= 20 else (solar_pct | float) / 100 }}
+# Rendiment real de carregar i descarregar la bateria
+- variables:
+    efficiency: >-
+      {% set c = stats.statistics.get(chg_id, []) | map(attribute='change') | map('float', 0) | sum %}
+      {% set d = stats.statistics.get(dis_id, []) | map(attribute='change') | map('float', 0) | sum %}
+      {% set e = d / c * (conversion_pct | float) / 100 if c >= 50 else 0.85 %}
+      {{ ([[e, 0.7] | max, 0.95] | min) | round(3) }}
+    off_day: "{{ now().weekday() >= 5 or is_state(holidays, 'on') }}"
+# Balanç de cada dia passat del mateix tipus, amb el sol previst per avui
+- variables:
+    model: >-
+      {% set hol = namespace(d=[]) %}
+      {% if past is defined %}
+        {% for e in past[holidays].events %}
+          {% set hol.d = hol.d + [e.start[:10]] %}
+        {% endfor %}
+      {% endif %}
+      {% set ns = namespace(load={}, days=[]) %}
+      {% for r in stats.statistics.get(load_id, []) %}
+        {% set t = as_local(as_datetime(r.start)) %}
+        {% set d = t.strftime('%Y-%m-%d') %}
+        {% if (t.weekday() >= 5 or d in hol.d) == off_day %}
+          {% set ns.load = ns.load | combine({d ~ ' ' ~ t.hour: r.change | float(0)}) %}
+          {% if d not in ns.days %}{% set ns.days = ns.days + [d] %}{% endif %}
+        {% endif %}
+      {% endfor %}
+      {% set out = namespace(am=[], pm=[], sur=[], aft=[]) %}
+      {% for d in ns.days[-10:] %}
+        {% set x = namespace(am=0, pm=0, sur=0, aft=0) %}
+        {% for h in range(8, 22) %}
+          {% set net = ns.load.get(d ~ ' ' ~ h, 0) - solar[h] / 1000 * solar_factor %}
+          {% if 10 <= h < 14 %}{% set x.am = x.am + ([net, 0] | max) %}{% endif %}
+          {% if 18 <= h < 22 %}{% set x.pm = x.pm + ([net, 0] | max) %}{% endif %}
+          {% if 14 <= h < 18 %}{% set x.aft = x.aft + ([0 - net, 0] | max) %}{% endif %}
+          {% if h < 18 %}{% set x.sur = x.sur + ([0 - net, 0] | max) %}{% endif %}
+        {% endfor %}
+        {% set out.am = out.am + [x.am | round(2)] %}
+        {% set out.pm = out.pm + [x.pm | round(2)] %}
+        {% set out.sur = out.sur + [x.sur | round(2)] %}
+        {% set out.aft = out.aft + [x.aft | round(2)] %}
+      {% endfor %}
+      {{ {'am': out.am, 'pm': out.pm, 'sur': out.sur, 'aft': out.aft} }}
+# Marge segons el que costa quedar-se curt o passar-se
+- variables:
+    surplus: >-
+      {% set s = model.sur | sort %}
+      {% set v = s[(s | length - 1) // 4] if s | length >= 3 else 0 %}
+      {{ v if v >= 1 else 0 }}
+    surplus_aft: >-
+      {% set s = model.aft | sort %}
+      {{ s[(s | length - 1) // 4] if s | length >= 3 else 0 }}
+- variables:
+    q_pm: >-
+      {% set short = [price_peak | float - price_flat | float / efficiency, 0] | max %}
+      {% set over = [(price_flat | float - price_valley | float) / efficiency, 0] | max %}
+      {{ ([[short / (short + over), 0.5] | max, 0.9] | min if short + over > 0 else 0.5) | round(2) }}
+- variables:
+    demand: >-
+      {% set res = namespace(v=[]) %}
+      {% for l, q in [(model.am, 0.9), (model.pm, q_pm), (model.pm, q_pm)] %}
+        {% if l | length >= 3 %}
+          {% set s = l | sort %}
+          {% set pos = q * (s | length - 1) %}
+          {% set lo = pos | int %}
+          {% set hi = [lo + 1, s | length - 1] | min %}
+          {% set res.v = res.v + [s[lo] + (s[hi] - s[lo]) * (pos - lo)] %}
+        {% else %}
+          {% set res.v = res.v + [99] %}
+        {% endif %}
+      {% endfor %}
+      {{ res.v }}
+- variables:
+    base_min: "{{ [[states(min_id) | float(30), 10] | max, 90] | min | int }}"
+    s_act: "{{ states(soc_id) | float }}"
+    cap: "{{ states(cap_id) | float }}"
+- variables:
+    s_min: "{{ [base_min, storm_soc | int] | max if storm else base_min }}"
+    to_pct: "{{ 100 / cap / (efficiency ** 0.5) }}"
+    surplus_pct: "{{ surplus / cap * 100 * (efficiency ** 0.5) }}"
+- variables:
+    need_pm: "{{ [(s_min + ([demand[2] * to_pct - surplus_aft / cap * 100 * (efficiency ** 0.5), 0] | max)) | round(0) | int, 100] | min }}"
+    rescue: "{{ storm and s_act < s_min - 2 }}"
+# Objectiu de la nit: cobrir la punta, sense ocupar el lloc de l'excedent
+- variables:
+    night: >-
+      {% set am = demand[0] * to_pct %}
+      {% set pm = [demand[1] * to_pct - surplus_pct, 0] | max %}
+      {% set room = 100 - surplus_pct %}
+      {% if off_day %}
+        {% set x = [[weekend_soc | int, room] | min, s_min] | max %}
+      {% else %}
+        {% set x = [[s_min + am + pm, 100] | min, [room, s_min + am] | max] | min %}
+      {% endif %}
+      {% if surplus_pct < 5 %}{% set x = [x, s_act] | max %}{% endif %}
+      {{ [x, 100] | min | round(0) | int }}
+- variables:
+    plan: >-
+      {% if off_day %}
+        {{ [ ['00:00', night, 'Grid'],
+             ['08:00', 100, 'Disabled'], ['10:00', 100, 'Disabled'],
+             ['14:00', 100, 'Disabled'], ['18:00', 100, 'Disabled'],
+             ['22:00', 100, 'Disabled'] ] }}
+      {% else %}
+        {% set charge_pm = s_act < need_pm - 2 and price_flat | float / efficiency < price_peak | float %}
+        {{ [ ['00:00', night, 'Grid'],
+             ['08:00', 100, 'Disabled'],
+             ['10:00', s_min, 'Disabled'],
+             ['14:00', need_pm if charge_pm else 100, 'Grid' if charge_pm else 'Disabled'],
+             ['18:00', s_min, 'Disabled'],
+             ['22:00', 100, 'Disabled'] ] }}
+      {% endif %}
+- if:
+  - condition: template
+    value_template: "{{ not is_state('select.' ~ dev ~ '_time_of_use', 'Week') }}"
+  then:
+  - action: select.select_option
+    target:
+      entity_id: "select.{{ dev }}_time_of_use"
+    data:
+      option: Week
+- repeat:
+    for_each: "{{ plan }}"
+    sequence:
+    - variables:
+        base: "{{ dev }}_program_{{ repeat.index }}"
+        override: "{{ rescue and repeat.index > 1 }}"
+    - action: time.set_value
+      target:
+        entity_id: "time.{{ base }}_time"
+      data:
+        time: "{{ repeat.item[0] }}:00"
+    - action: number.set_value
+      target:
+        entity_id: "number.{{ base }}_power"
+      data:
+        value: "{{ states(power_id) | float(9200) }}"
+    - action: number.set_value
+      target:
+        entity_id: "number.{{ base }}_soc"
+      data:
+        value: "{{ s_min if override else repeat.item[1] }}"
+    - action: select.select_option
+      target:
+        entity_id: "select.{{ base }}_charging"
+      data:
+        option: "{{ 'Grid' if override else repeat.item[2] }}"

@@ -14,7 +14,14 @@ from homeassistant.setup import async_setup_component
 
 ROOT = Path(__file__).parent.parent
 TZ = ZoneInfo("Europe/Madrid")
-BLUEPRINT = "test/energia_casa.yaml"
+SOURCES = ["energia_casa.yaml", "energia_casa_auto.yaml"]
+FORECAST_POWER = "sensor.forecast_power"
+AUTO_INPUTS = {
+    "pv_sensor": "sensor.pv_total",
+    "forecast_power_sensors": [FORECAST_POWER],
+    "charge_sensor": "sensor.charged_total",
+    "discharge_sensor": "sensor.discharged_total",
+}
 
 # Just after a 10-minute mark, so the periodic run never fires in the middle of a test.
 WEDNESDAY = datetime(2026, 12, 23, 9, 1, tzinfo=TZ)
@@ -34,6 +41,8 @@ class House:
         self.solar = {}  # hour of today -> Wh
         self.forecast = [{"condition": "cloudy", "precipitation": 0}] * 24
         self.failing = set()
+        self.extra_statistics = {}  # statistic id -> rows, for the self-adjusting version
+        self.past_holidays = []  # "YYYY-MM-DD"
 
     def set(self, entity_id, state, attributes=None):
         self.hass.states.async_set(entity_id, str(state), attributes or {})
@@ -71,7 +80,10 @@ class House:
             return handler
 
         record("recorder", "get_statistics", response=True,
-               handler=lambda d: {"statistics": {"sensor.load_total": self.statistics()}})
+               handler=lambda d: {"statistics": {
+                   "sensor.load_total": self.statistics(), **self.extra_statistics}})
+        record("calendar", "get_events", response=True,
+               handler=lambda d: {"calendar.holidays": {"events": [{"start": h} for h in self.past_holidays]}})
         record("weather", "get_forecasts", response=True,
                handler=lambda d: {"weather.home": {"forecast": self.forecast}})
         record("forecast_solar", "get_forecast", response=True,
@@ -119,15 +131,21 @@ class House:
 
 
 @pytest.fixture
-async def make_house(tmp_path, caplog):
+def source():
+    return SOURCES[0]
+
+
+@pytest.fixture
+async def make_house(tmp_path, caplog, source):
     started = []
 
-    async def build(now=WEDNESDAY, **inputs):
+    async def build(now=WEDNESDAY, source=source, **inputs):
+        blueprint = f"test/{source}"
         traveller = time_machine.travel(now, tick=True)
         traveller.start()
-        target = tmp_path / "blueprints" / "automation" / BLUEPRINT
+        target = tmp_path / "blueprints" / "automation" / blueprint
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / "energia_casa.yaml", target)
+        shutil.copy(ROOT / source, target)
 
         hass = HomeAssistant(str(tmp_path))
         started.append((hass, traveller))
@@ -175,11 +193,12 @@ async def make_house(tmp_path, caplog):
             "offgrid_climates": CLIMATES,
             "offgrid_switches": SWITCHES,
             "notify_entities": ["notify.family"],
+            **(AUTO_INPUTS if source == "energia_casa_auto.yaml" else {}),
             **inputs,
         }
         assert await async_setup_component(hass, "automation", {"automation": {
             "id": "energy", "alias": "energy",
-            "use_blueprint": {"path": BLUEPRINT, "input": config},
+            "use_blueprint": {"path": blueprint, "input": config},
         }})
         await hass.async_block_till_done()
         assert hass.states.get("automation.energy").state == "on", caplog.text

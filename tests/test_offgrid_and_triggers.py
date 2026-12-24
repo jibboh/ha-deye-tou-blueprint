@@ -1,4 +1,12 @@
-"""Power cuts and what makes the automation run."""
+"""Power cuts and what makes the automation run. Both blueprints."""
+import pytest
+
+from conftest import SOURCES
+
+
+@pytest.fixture(params=SOURCES)
+def source(request):
+    return request.param
 
 
 async def cut(house):

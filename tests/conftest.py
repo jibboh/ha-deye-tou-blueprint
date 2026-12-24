@@ -16,8 +16,9 @@ ROOT = Path(__file__).parent.parent
 TZ = ZoneInfo("Europe/Madrid")
 BLUEPRINT = "test/energia_casa.yaml"
 
-WEDNESDAY = datetime(2026, 12, 23, 9, 0, tzinfo=TZ)
-SATURDAY = datetime(2026, 12, 19, 9, 0, tzinfo=TZ)
+# Just after a 10-minute mark, so the periodic run never fires in the middle of a test.
+WEDNESDAY = datetime(2026, 12, 23, 9, 1, tzinfo=TZ)
+SATURDAY = datetime(2026, 12, 19, 9, 1, tzinfo=TZ)
 
 CLIMATES = ["climate.heat_pump", "climate.air_con"]
 SWITCHES = ["switch.ev", "switch.pool", "switch.towel"]

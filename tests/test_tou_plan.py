@@ -132,3 +132,29 @@ async def test_nothing_is_written_if_the_battery_level_is_unknown(make_house):
     house.set("sensor.soc", "unavailable")
     await house.run()
     assert house.calls == []
+
+
+def reflect(house, plan):
+    """Make the fake inverter report a plan back, as the real one does."""
+    for n, (time, soc, charging) in plan.items():
+        house.set(f"time.inv_program_{n}_time", f"{time}:00")
+        house.set(f"number.inv_program_{n}_power", "9200.0")
+        house.set(f"number.inv_program_{n}_soc", soc)
+        house.set(f"select.inv_program_{n}_charging", charging)
+
+
+async def test_nothing_is_rewritten_when_the_inverter_already_matches(make_house):
+    house = await make_house()
+    reflect(house, WINTER_DAY)
+    await house.run()
+    assert house.calls and not [n for n, _ in house.calls if n.endswith(("set_value", "select_option"))]
+
+
+async def test_a_write_the_inverter_dropped_is_sent_again(make_house):
+    house = await make_house()
+    reflect(house, WINTER_DAY)
+    house.set("select.inv_program_4_charging", "Disabled")
+    await house.run()
+    written = [c for c in house.calls if c[0].endswith(("set_value", "select_option"))]
+    assert written == [("select.select_option",
+                        {"entity_id": ["select.inv_program_4_charging"], "option": "Grid"})]

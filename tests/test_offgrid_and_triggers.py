@@ -76,6 +76,18 @@ async def test_return_is_announced_even_if_there_was_nothing_to_shed(make_house)
     assert len(house.called("telegram_bot.send_message")) == 1
 
 
+async def test_a_load_switched_on_during_the_cut_does_not_replace_the_snapshot(make_house):
+    house = await make_house()
+    await cut(house)
+    house.set("switch.pool", "on")  # someone turns it on while running on battery
+    house.set("binary_sensor.grid", "on")  # dip back, then a second cut is detected
+    await house.settle(1)
+    await cut(house)
+    assert state(house, "switch.pool") == "off"
+    await restore(house)
+    assert [state(house, e) for e in SWITCH_IDS] == ["on", "on", "on"]
+
+
 async def test_weather_attribute_updates_do_not_recalculate(make_house):
     house = await make_house()
     house.set("weather.home", "cloudy", {"temperature": 11})

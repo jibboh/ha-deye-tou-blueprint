@@ -158,8 +158,7 @@ triggers:
     seconds: 10
   id: grid_back
 - trigger: time_pattern
-  hours: /1
-  minutes: 5
+  minutes: /10
 - trigger: state
   entity_id: !input energy_period_sensor
   to:
@@ -184,13 +183,21 @@ actions:
       soc_id: !input soc_sensor
   - variables:
       were_on: "{{ switches | select('is_state', 'on') | list }}"
+  # Add to whatever an earlier cut left waiting to be restored; never replace it.
+  - variables:
+      to_restore: >-
+        {% set ns = namespace(d={}) %}
+        {% for e in (state_attr('scene.deye_offgrid_previ', 'entity_id') or []) | list + were_on %}
+          {% set ns.d = ns.d | combine({e: 'on'}) %}
+        {% endfor %}
+        {{ ns.d }}
   - if:
     - "{{ were_on | count > 0 }}"
     then:
     - action: scene.create
       data:
         scene_id: deye_offgrid_previ
-        snapshot_entities: "{{ were_on }}"
+        entities: "{{ to_restore }}"
   - if:
     - "{{ climates | count > 0 }}"
     then:
@@ -402,23 +409,36 @@ actions:
     - variables:
         base: "{{ dev }}_program_{{ repeat.index }}"
         override: "{{ rescue and repeat.index > 1 }}"
-    - action: time.set_value
-      target:
-        entity_id: "time.{{ base }}_time"
-      data:
-        time: "{{ repeat.item[0] }}:00"
-    - action: number.set_value
-      target:
-        entity_id: "number.{{ base }}_power"
-      data:
-        value: "{{ states(power_id) | float(9200) }}"
-    - action: number.set_value
-      target:
-        entity_id: "number.{{ base }}_soc"
-      data:
-        value: "{{ s_min if override else repeat.item[1] }}"
-    - action: select.select_option
-      target:
-        entity_id: "select.{{ base }}_charging"
-      data:
-        option: "{{ 'Grid' if override else repeat.item[2] }}"
+    # Write only what differs. The inverter sometimes drops a write; the next run repeats it.
+    - if:
+      - "{{ states('time.' ~ base ~ '_time')[:5] != repeat.item[0] }}"
+      then:
+      - action: time.set_value
+        target:
+          entity_id: "time.{{ base }}_time"
+        data:
+          time: "{{ repeat.item[0] }}:00"
+    - if:
+      - "{{ states('number.' ~ base ~ '_power') | float(-1) != states(power_id) | float(9200) }}"
+      then:
+      - action: number.set_value
+        target:
+          entity_id: "number.{{ base }}_power"
+        data:
+          value: "{{ states(power_id) | float(9200) }}"
+    - if:
+      - "{{ states('number.' ~ base ~ '_soc') | float(-1) != (s_min if override else repeat.item[1]) | float }}"
+      then:
+      - action: number.set_value
+        target:
+          entity_id: "number.{{ base }}_soc"
+        data:
+          value: "{{ s_min if override else repeat.item[1] }}"
+    - if:
+      - "{{ states('select.' ~ base ~ '_charging') != ('Grid' if override else repeat.item[2]) }}"
+      then:
+      - action: select.select_option
+        target:
+          entity_id: "select.{{ base }}_charging"
+        data:
+          option: "{{ 'Grid' if override else repeat.item[2] }}"
